@@ -17,6 +17,8 @@ const commands = {
   diff: ["terms", "tape", "new-tape", "width"],
   "check-confirmations": ["terms", "tape", "width", "confirmations"],
   inspect: ["terms", "tape", "width", "bid", "dealer"],
+  groups: ["terms", "tape", "width", "out"],
+  "mutex-check": ["terms", "tape", "width"],
 } as const;
 
 class Flags {
@@ -177,8 +179,37 @@ export async function run(args: string[]): Promise<{ data: unknown; code: number
       for (const row of history) {
         evidence.push({ ...row, raw: await readEvidence(row.source, inputs) });
       }
-      return good({ dealer, bid: key, evidence, award: review.settlement.lines.find(row => row.dealer === dealer && row.bid === key) ?? null });
+      const mutexEvidence = [];
+      const relatedGroups = review.mutex.groups.filter(group => group.dealer === dealer
+        && (group.members.some(member => member.bid === key) || group.memberTokens.includes(key)));
+      for (const group of relatedGroups) {
+        for (const declaration of group.declarations) {
+          mutexEvidence.push({
+            group: group.id,
+            status: declaration.status,
+            cause: declaration.cause,
+            revision: declaration.revision,
+            members: declaration.members,
+            ...declaration.source,
+            raw: await readEvidence(declaration.source, inputs),
+          });
+        }
+      }
+      return good({ dealer, bid: key, evidence, mutex: mutexEvidence,
+        group: relatedGroups[0] ?? null,
+        award: review.settlement.lines.find(row => row.dealer === dealer && row.bid === key) ?? null });
     }
+    case "groups": {
+      const out = flags.optional("out");
+      if (out) {
+        await writeNew(out, JSON.stringify(review.mutex, null, 2) + "\n");
+        return good({ written: out, groups: review.mutex.groups.length,
+          settled: review.mutex.settled, integrity: review.mutex.integrity });
+      }
+      return good(review.mutex);
+    }
+    case "mutex-check":
+      return { data: review.mutex.integrity, code: review.mutex.integrity.ok ? 0 : 3 };
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

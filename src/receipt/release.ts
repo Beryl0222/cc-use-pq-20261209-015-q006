@@ -5,8 +5,9 @@ import { parseTerms, object, fields, type Terms } from "../book/catalog.js";
 import { reconcile, type Book } from "../book/reconcile.js";
 import { sha256, MAX_ROW_BYTES } from "../ingress/delimited.js";
 import { readEnvelope, type Envelope, type SourceSpan } from "../ingress/envelope.js";
-import { allocate, type TrancheAward } from "../auction/allocate.js";
+import { type TrancheAward } from "../auction/allocate.js";
 import { settle, type Settlement } from "../auction/settlement.js";
+import { resolveMutex, type MutexGroupView, type MutexReport } from "../auction/mutex.js";
 
 export interface TapeInput {
   file: string;
@@ -20,6 +21,12 @@ export interface Review {
   book: Book;
   tranches: TrancheAward[];
   settlement: Settlement;
+  mutex: MutexReport;
+  /** Plural alias for the same mutex audit report. */
+  mutexes: MutexReport;
+  /** Stable aliases for desk tooling and callers that prefer the plural name. */
+  mutexGroups: MutexGroupView[];
+  groups: MutexGroupView[];
   diagnostics: { file: string; faults: Envelope["faults"] }[];
 }
 
@@ -46,7 +53,7 @@ export function stable(value: unknown, depth = 0): string {
 export function makeReview(rawTerms: unknown, envelopes: Envelope[]): Review {
   const terms: Terms = parseTerms(rawTerms);
   const book = reconcile(terms, envelopes);
-  const tranches = allocate(terms, book);
+  const { report: mutex, tranches } = resolveMutex(terms, book);
   const settlement = settle(terms, book, tranches);
   return {
     tender: terms.id,
@@ -55,6 +62,10 @@ export function makeReview(rawTerms: unknown, envelopes: Envelope[]): Review {
     book,
     tranches,
     settlement,
+    mutex,
+    mutexes: mutex,
+    mutexGroups: mutex.groups,
+    groups: mutex.groups,
     diagnostics: envelopes.filter(entry => entry.faults.length).map(({ file, faults }) => ({ file, faults }))
       .sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0),
   };
@@ -88,6 +99,9 @@ export interface BatchReceipt {
   approvedBookSha256: string;
   tranches: { tranche: string; demand: number; units: number; cutoff: number | null; unsold: number }[];
   settlement: Settlement;
+  mutex: MutexReport;
+  mutexes: MutexReport;
+  mutexGroups: MutexGroupView[];
   sha256: string;
 }
 
@@ -104,12 +118,15 @@ export function issue(review: Review): BatchReceipt {
     tranches: review.tranches.map(t => ({ tranche: t.tranche, demand: t.demand, units: t.awards,
       cutoff: t.cutoff, unsold: t.remaining })),
     settlement: review.settlement,
+    mutex: review.mutex,
+    mutexes: review.mutex,
+    mutexGroups: review.mutexGroups,
   };
   return { ...payload, sha256: sha256(stable(payload)) };
 }
 
 const receiptKeys = ["version", "tender", "termsSha256", "inputs", "approvedBookSha256",
-  "tranches", "settlement", "sha256"];
+  "tranches", "settlement", "mutex", "mutexes", "mutexGroups", "sha256"];
 
 export function verify(review: Review, receipt: unknown): { valid: boolean; differences: string[] } {
   if (!review.ready) {

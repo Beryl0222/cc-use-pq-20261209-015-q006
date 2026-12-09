@@ -1,5 +1,5 @@
 import type { Dealer, Terms, Tranche } from "./catalog.js";
-import type { Envelope, Operation, SourceSpan } from "../ingress/envelope.js";
+import type { Envelope, MutexRecord, Operation, SourceSpan } from "../ingress/envelope.js";
 
 export interface ActiveBid {
   dealer: string;
@@ -10,6 +10,12 @@ export interface ActiveBid {
   rate: number;
   at: number;
   source: SourceSpan;
+  mutexGroup?: string;
+}
+
+export interface MutexFiling {
+  dealer: string;
+  record: MutexRecord;
 }
 
 export interface Decision {
@@ -26,6 +32,7 @@ export interface Decision {
 export interface Book {
   active: ActiveBid[];
   decisions: Decision[];
+  mutexes: MutexFiling[];
   envelopes: {
     file: string;
     dealer: string | null;
@@ -45,11 +52,16 @@ interface Pending {
 
 const plainOrder = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 
-function prepare(terms: Terms, envelopes: Envelope[]): { source: Book["envelopes"]; pending: Pending[] } {
+function prepare(terms: Terms, envelopes: Envelope[]): {
+  source: Book["envelopes"];
+  pending: Pending[];
+  mutexPending: MutexFiling[];
+} {
   const dealers = new Map(terms.dealers.map(value => [value.id, value]));
   const ids = new Set<string>();
   const source: Book["envelopes"] = [];
   const pending: Pending[] = [];
+  const mutexPending: MutexFiling[] = [];
   const groups = new Map<string, Envelope[]>();
   for (const file of envelopes.slice().sort((a, b) => plainOrder(a.file, b.file))) {
     if (ids.has(file.file)) {
@@ -96,8 +108,11 @@ function prepare(terms: Terms, envelopes: Envelope[]): { source: Book["envelopes
     for (const action of primary.records) {
       pending.push({ dealer, action });
     }
+    for (const record of primary.mutexes) {
+      mutexPending.push({ dealer: dealer.id, record });
+    }
   }
-  return { source, pending };
+  return { source, pending, mutexPending };
 }
 
 interface Position {
@@ -163,7 +178,8 @@ class Registry {
     }
     const bid: ActiveBid | null = action.type === "bid"
       ? { dealer: dealer.id, id: action.bidId, tranche: action.tranche, units: action.units,
-        rate: action.rate, at: action.at, revision: action.revision, source: action.source }
+        rate: action.rate, at: action.at, revision: action.revision, source: action.source,
+        ...(action.mutexGroup ? { mutexGroup: action.mutexGroup } : {}) }
       : null;
     const total = (this.outstanding.get(dealer.id) ?? 0) - (before?.bid?.units ?? 0) + (bid?.units ?? 0);
     this.outstanding.set(dealer.id, total);
@@ -187,7 +203,7 @@ function key(item: Pending): string {
 }
 
 export function reconcile(terms: Terms, files: Envelope[]): Book {
-  const { source, pending } = prepare(terms, files);
+  const { source, pending, mutexPending } = prepare(terms, files);
   const registry = new Registry(terms);
   const count = new Map<string, number>();
   for (const row of pending) {
@@ -201,6 +217,7 @@ export function reconcile(terms: Terms, files: Envelope[]): Book {
   return {
     active: registry.active(),
     decisions,
+    mutexes: mutexPending,
     envelopes: source,
     blocked: !source.some(item => item.state === "accepted")
       || source.some(item => item.state !== "accepted" && item.state !== "duplicate")

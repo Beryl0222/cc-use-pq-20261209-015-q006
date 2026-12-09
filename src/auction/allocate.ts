@@ -69,7 +69,7 @@ export function splitLevel(bids: ActiveBid[], remaining: number, demand: number)
   return fractions.map(row => row.base);
 }
 
-function awardTranche(tranche: Tranche, bids: ActiveBid[]): TrancheAward {
+export function awardTranche(tranche: Tranche, bids: ActiveBid[]): TrancheAward {
   const grouped = new Map<number, ActiveBid[]>();
   for (const bid of bids) {
     const level = grouped.get(bid.rate) ?? [];
@@ -118,12 +118,16 @@ function awardTranche(tranche: Tranche, bids: ActiveBid[]): TrancheAward {
   };
 }
 
-export function allocate(terms: Terms, book: Book): TrancheAward[] {
+export function allocateBids(terms: Terms, bids: ActiveBid[]): TrancheAward[] {
   const byTranche = new Map<string, ActiveBid[]>();
-  for (const row of book.active) {
+  for (const row of bids) {
     const section = byTranche.get(row.tranche) ?? [];
     section.push(row);
     byTranche.set(row.tranche, section);
   }
   return terms.tranches.map(tranche => awardTranche(tranche, byTranche.get(tranche.key) ?? []));
+}
+
+export function allocate(terms: Terms, book: Book): TrancheAward[] {
+  return allocateBids(terms, book.active);
 }
